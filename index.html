@@ -428,12 +428,12 @@
         </div>
 
         <div class="input-wrapper" id="wrap-po">
-          <span class="prefix">RKD-25/</span>
+          <span class="prefix" id="po-prefix">RKD-26/</span>
           <input type="text" id="inputPO" class="modern-input with-prefix" placeholder="Enter PO" autocomplete="off">
         </div>
 
         <div class="input-wrapper" id="wrap-select-po" style="display: none;">
-          <select id="selectPO" class="modern-input" onchange="document.getElementById('inputPO').value = this.value">
+          <select id="selectPO" class="modern-input" onchange="onSelectPO(this.value)">
             <option value="">Select PO manually</option>
           </select>
         </div>
@@ -538,18 +538,111 @@
       }, 500);
     });
 
+    function getDefaultPOPrefix() {
+      if (validVendorPOs.length > 0) {
+        const lastPO = validVendorPOs[validVendorPOs.length - 1];
+        const slashIdx = lastPO.lastIndexOf('/');
+        if (slashIdx !== -1) return lastPO.substring(0, slashIdx + 1);
+      }
+      return `RKD-${String(new Date().getFullYear()).slice(-2)}/`;
+    }
+
+    function getCurrentPOPrefix() {
+      const el = document.getElementById("po-prefix");
+      return (el && el.textContent.trim()) ? el.textContent.trim() : getDefaultPOPrefix();
+    }
+
+    function setPOInputValue(fullPO) {
+      const prefixEl = document.getElementById("po-prefix");
+      const inputEl = document.getElementById("inputPO");
+      const slashIdx = fullPO.lastIndexOf('/');
+      if (slashIdx !== -1) {
+        if (prefixEl) prefixEl.textContent = fullPO.substring(0, slashIdx + 1);
+        inputEl.value = fullPO.substring(slashIdx + 1);
+      } else {
+        inputEl.value = fullPO;
+      }
+    }
+
+    function onSelectPO(val) {
+      if (!val) {
+        document.getElementById("inputPO").value = "";
+        return;
+      }
+      setPOInputValue(val);
+    }
+
+    function resolveFullPO(rawVal) {
+      const val = (rawVal || "").trim();
+      if (!val) return "";
+
+      if (validVendorPOs.length > 0) {
+        const upperVal = val.toUpperCase();
+        // 1. Exact case-insensitive match (e.g. "RKD-26/609" or "RKD-25/608")
+        const exact = validVendorPOs.find(po => po.toUpperCase() === upperVal);
+        if (exact) return exact;
+
+        // 2. Prefix + input match (e.g. prefix "RKD-26/" + "609")
+        if (!val.includes('/') && !/^RKD-/i.test(val)) {
+          const withCurrentPrefix = (getCurrentPOPrefix() + val).toUpperCase();
+          const prefixMatch = validVendorPOs.find(po => po.toUpperCase() === withCurrentPrefix);
+          if (prefixMatch) return prefixMatch;
+        }
+
+        // 3. Suffix match from latest PO (e.g. "609" -> "RKD-26/609", or "26/609" -> "RKD-26/609")
+        for (let i = validVendorPOs.length - 1; i >= 0; i--) {
+          const poUpper = validVendorPOs[i].toUpperCase();
+          if (poUpper.endsWith('/' + upperVal) || poUpper.endsWith('-' + upperVal)) {
+            return validVendorPOs[i];
+          }
+        }
+
+        // 4. Alphanumeric match (handles voice transcripts like "RKD26609" or "26609")
+        const norm = val.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        if (norm) {
+          for (let i = validVendorPOs.length - 1; i >= 0; i--) {
+            const poNorm = validVendorPOs[i].replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+            const poNoBrand = validVendorPOs[i].replace(/^RKD-/i, '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+            if (poNorm === norm || poNoBrand === norm) {
+              return validVendorPOs[i];
+            }
+          }
+        }
+
+        return val.includes('/') || /^RKD-/i.test(val) ? upperVal : (getCurrentPOPrefix() + val);
+      }
+
+      return val.includes('/') || /^RKD-/i.test(val) ? val.toUpperCase() : (getCurrentPOPrefix() + val);
+    }
+
+    function getCurrentFullPO() {
+      const wrapSelect = document.getElementById("wrap-select-po");
+      const selectEl = document.getElementById("selectPO");
+      if (wrapSelect && wrapSelect.style.display !== 'none' && selectEl && selectEl.value.trim()) {
+        return selectEl.value.trim();
+      }
+      const raw = document.getElementById("inputPO").value.trim();
+      if (!raw) return "";
+      return resolveFullPO(raw);
+    }
+
     async function fetchVendorPOs() {
       if (SCRIPT_URL === 'PASTE_YOUR_GOOGLE_APPS_SCRIPT_URL_HERE') return;
       try {
         const response = await fetch(SCRIPT_URL, { method: 'GET', redirect: 'follow' });
         const data = await response.json();
         if (data.success && data.vendorPOs) {
-          validVendorPOs = data.vendorPOs;
+          validVendorPOs = data.vendorPOs.map(po => String(po).trim()).filter(Boolean);
+          const prefixEl = document.getElementById("po-prefix");
+          if (prefixEl) prefixEl.textContent = getDefaultPOPrefix();
+
           const selectEl = document.getElementById("selectPO");
           selectEl.innerHTML = '<option value="">Manual Select (P.O. not found)</option>';
           validVendorPOs.forEach(po => {
-            let displayPO = po.replace("RKD-25/", "");
-            selectEl.innerHTML += `<option value="${displayPO}">${po}</option>`;
+            const opt = document.createElement('option');
+            opt.value = po;
+            opt.textContent = po;
+            selectEl.appendChild(opt);
           });
         }
       } catch (e) { console.error("Failed to fetch PO list", e); }
@@ -608,7 +701,8 @@
 
     function validatePO(fullPoString) {
       if (validVendorPOs.length === 0) return true;
-      return validVendorPOs.includes(fullPoString);
+      const target = (fullPoString || "").trim().toUpperCase();
+      return validVendorPOs.some(po => po.toUpperCase() === target);
     }
 
     // Step 1: INSTANT PO Voice
@@ -657,17 +751,11 @@
         voiceResultReceived = true;
         speechRecog._isRunning = false;
         let transcript = event.results[0][0].transcript.trim();
-        let cleanText = transcript.replace(/[^a-zA-Z0-9-]/g, '').toUpperCase();
+        let cleanText = transcript.replace(/[^a-zA-Z0-9/-]/g, '').toUpperCase();
+        const fullPO = resolveFullPO(cleanText);
 
-        if (cleanText.includes("RKD25")) cleanText = cleanText.replace("RKD25", "");
-        if (cleanText.startsWith("25")) cleanText = cleanText.substring(2);
-        if (cleanText.startsWith("/")) cleanText = cleanText.substring(1);
-        if (cleanText.startsWith("-")) cleanText = cleanText.substring(1);
-
-        document.getElementById("inputPO").value = cleanText;
-        document.getElementById("selectPO").value = cleanText;
-
-        const fullPO = "RKD-25/" + cleanText;
+        setPOInputValue(fullPO);
+        document.getElementById("selectPO").value = fullPO;
 
         if (!validatePO(fullPO)) {
           msg.innerHTML = `Warning: PO <b>${fullPO}</b> not found.<br>Please select manually.<span class='hindi-sub'>यह P.O. नंबर नहीं मिला — नीचे से चुनें</span>`;
@@ -734,10 +822,9 @@
     }
 
     function confirmPO() {
-      const val = document.getElementById("inputPO").value.trim();
-      if (!val) return Swal.fire('Wait', 'Please enter a PO Number.', 'warning');
+      const fullPO = getCurrentFullPO();
+      if (!fullPO) return Swal.fire('Wait', 'Please enter a PO Number.', 'warning');
 
-      const fullPO = "RKD-25/" + val;
       if (validVendorPOs.length > 0 && !validatePO(fullPO)) {
         document.getElementById("wrap-po").style.display = 'none';
         document.getElementById("wrap-select-po").style.display = 'block';
@@ -885,12 +972,11 @@
       if (SCRIPT_URL === 'PASTE_YOUR_GOOGLE_APPS_SCRIPT_URL_HERE') return Swal.fire('Error', 'Developer setup missing', 'error');
 
       const date = document.getElementById("entryDateRaw").value;
-      const poSuffix = document.getElementById("inputPO").value.trim();
+      const fullPO = getCurrentFullPO();
       const invoice = document.getElementById("inputInvoice").value.trim();
 
-      if (!poSuffix || !invoice) return Swal.fire('Error', 'Please enter all details.', 'error');
+      if (!fullPO || !invoice) return Swal.fire('Error', 'Please enter all details.', 'error');
 
-      const fullPO = "RKD-25/" + poSuffix;
       if (validVendorPOs.length > 0 && !validatePO(fullPO)) return Swal.fire('Invalid PO', 'Not in database.', 'error');
 
       const btn = document.getElementById("btn-submit");
